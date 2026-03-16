@@ -48,20 +48,6 @@ function M.abort(bufnr)
   end
 end
 
---- Walk up from dir to (but not including) home, looking for .vscode/settings.json.
---- @return string|nil
-local function find_vscode_settings()
-  local home = vim.fn.expand("~")
-  local dir  = vim.fn.getcwd()
-  while dir ~= home and dir ~= "/" do
-    local p = dir .. "/.vscode/settings.json"
-    if vim.fn.filereadable(p) == 1 then
-      return p
-    end
-    dir = vim.fn.fnamemodify(dir, ":h")
-  end
-end
-
 --- Build a temporary cspell config that bridges .vscode/settings.json words
 --- into the cspell CLI (which does not read that file natively).
 --- Handles both scenarios:
@@ -71,10 +57,10 @@ end
 --- @param global_config string  path from cfg.global_config (may contain ~)
 --- @return string|nil
 local function vscode_words_config(global_config)
-  local vscode_path = find_vscode_settings()
+  local dict = require("reparo.dictionary")
+  local vscode_path = dict.find_vscode_settings()
   if not vscode_path then return nil end
 
-  local dict     = require("reparo.dictionary")
   local settings = dict.read_json(vscode_path)
   if not settings then return nil end
 

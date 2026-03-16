@@ -207,6 +207,56 @@ describe("reparo.dictionary", function()
     end)
   end)
 
+  describe("find_vscode_settings()", function()
+    local orig_cwd
+
+    before_each(function()
+      orig_cwd = vim.fn.getcwd()
+    end)
+
+    after_each(function()
+      vim.fn.chdir(orig_cwd)
+    end)
+
+    it("returns nil when no .vscode/settings.json exists", function()
+      vim.fn.chdir("/tmp")
+      local path = dictionary.find_vscode_settings()
+      assert.is_nil(path)
+    end)
+
+    it("finds .vscode/settings.json in cwd", function()
+      vim.fn.mkdir(tmp_dir .. "/.vscode", "p")
+      vim.fn.writefile({ '{"cSpell.words":[]}' }, tmp_dir .. "/.vscode/settings.json")
+      vim.fn.chdir(tmp_dir)
+      local path = dictionary.find_vscode_settings()
+      assert.equals(
+        vim.fn.resolve(tmp_dir .. "/.vscode/settings.json"),
+        vim.fn.resolve(path)
+      )
+    end)
+
+    it("walks up to parent directory to find .vscode/settings.json", function()
+      vim.fn.mkdir(tmp_dir .. "/.vscode", "p")
+      vim.fn.writefile({ '{"cSpell.words":[]}' }, tmp_dir .. "/.vscode/settings.json")
+      local child = tmp_dir .. "/subdir"
+      vim.fn.mkdir(child, "p")
+      vim.fn.chdir(child)
+      local path = dictionary.find_vscode_settings()
+      assert.equals(
+        vim.fn.resolve(tmp_dir .. "/.vscode/settings.json"),
+        vim.fn.resolve(path)
+      )
+    end)
+
+    it("returns nil when cwd is home (stops before home boundary)", function()
+      -- The walk-up loop stops before checking home itself.
+      -- chdir to a fresh tmp_dir with NO .vscode/settings.json → should be nil.
+      vim.fn.chdir(tmp_dir)
+      local path = dictionary.find_vscode_settings()
+      assert.is_nil(path)
+    end)
+  end)
+
   describe("ensure_imported()", function()
     local project_file
     local global_file

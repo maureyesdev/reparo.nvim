@@ -87,6 +87,20 @@ function M.find_project_path()
   return nil
 end
 
+--- Walk up from cwd to (but not including) home, looking for .vscode/settings.json.
+--- @return string|nil
+function M.find_vscode_settings()
+  local home = vim.fn.expand("~")
+  local dir  = vim.fn.getcwd()
+  while dir ~= home and dir ~= "/" do
+    local p = dir .. "/.vscode/settings.json"
+    if vim.fn.filereadable(p) == 1 then
+      return p
+    end
+    dir = vim.fn.fnamemodify(dir, ":h")
+  end
+end
+
 --- Find the global cspell dictionary file.
 --- Priority:
 ---   1. cfg.global_config (user-specified, default ~/.config/cspell/cspell.json)
@@ -157,16 +171,23 @@ function M._add_word_to_file(path, word)
 end
 
 --- Add a word to a cspell dictionary and trigger a re-check.
---- If a project config exists alongside a global one, prompt the user to pick.
+--- Dynamically builds scope choices from what exists in the project:
+---   VS Code (.vscode/settings.json), Project (cspell.json), Global (always).
+--- Prompts the user only when more than one destination is available.
 --- @param word string
 function M.add_word(word)
-  local project = M.find_project_path()
-  local global  = M.find_global_path(project)
+  local vscode  = M.find_vscode_settings()
+  -- find_project_path() may return settings.json as a fallback when no cspell.json
+  -- exists; we want Project to mean a real cspell config, not the vscode file.
+  local raw_project = M.find_project_path()
+  local project = raw_project and not raw_project:match("settings%.json$") and raw_project or nil
+  local global  = M.find_global_path(raw_project)
 
   local function write_and_recheck(path)
     M._add_word_to_file(path, word)
     vim.notify(('reparo: added "%s" to %s'):format(word, path), vim.log.levels.INFO)
-    if path == global then
+    -- When writing to global, ensure project (cspell.json) imports it
+    if path == global and project then
       M.ensure_imported(project, global)
     end
     local ok, engine = pcall(require, "reparo.engine")
@@ -175,21 +196,27 @@ function M.add_word(word)
     end
   end
 
-  if not project or project == global then
-    -- Only one destination — no need to ask
+  -- Build the list of available scopes
+  local choices = {}
+  if vscode then
+    choices[#choices + 1] = { label = "VS Code ", path = vscode  }
+  end
+  if project then
+    choices[#choices + 1] = { label = "Project ", path = project }
+  end
+  choices[#choices + 1] = { label = "Global  ", path = global }
+
+  -- Only one destination — no need to ask
+  if #choices == 1 then
     write_and_recheck(global)
     return
   end
 
-  -- Both exist — let the user choose
-  local choices = {
-    { label = "Project", path = project },
-    { label = "Global",  path = global  },
-  }
-  local items = {
-    ("Project  %s"):format(project),
-    ("Global   %s"):format(global),
-  }
+  local items = {}
+  for _, c in ipairs(choices) do
+    items[#items + 1] = ("%s%s"):format(c.label, c.path)
+  end
+
   vim.ui.select(items, {
     prompt = ('Add "%s" to:'):format(word),
   }, function(_, idx)
