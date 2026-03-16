@@ -97,19 +97,24 @@ reparo resolves words across three layers, from narrowest to broadest:
 | VS Code | `.vscode/settings.json` → `cSpell.words` | VS Code / you |
 | Global | `~/.config/cspell/cspell.json` (default) | reparo / you |
 
-**Important:** the cspell CLI does not natively read `.vscode/settings.json`. reparo
-bridges this automatically — it reads `cSpell.words` and `cSpell.ignoreWords` from that
-file and injects them into a temporary config that is passed to cspell at runtime. The
-temp file is deleted as soon as the check completes.
+**Important:** reparo always passes a temporary `--config` to cspell at runtime.
+This is required because:
+- `~/.config/cspell/cspell.json` (the default `global_config` path) is **not** a
+  location cspell discovers on its own — only `~/.cspell.json` is native to cspell.
+- `.vscode/settings.json` is also not read by the cspell CLI natively.
+
+reparo builds a temp config that chains all three layers together (project → global,
+plus any vscode words injected inline) and deletes the temp file as soon as the
+check completes.
 
 The behaviour per scenario:
 
 | What exists in your project | What reparo does |
 |---|---|
-| Only `cspell.json` | cspell auto-discovers it — no extra work |
-| Only `.vscode/settings.json` | reparo bridges words via temp config |
-| Both files | reparo bridges vscode words **and** imports `cspell.json` so nothing is lost |
-| Neither | cspell uses built-in dictionaries + your global config |
+| Only `cspell.json` | reparo imports it **and** your global dict via temp config |
+| Only `.vscode/settings.json` | reparo bridges vscode words + imports global dict |
+| Both files | reparo bridges vscode words, imports `cspell.json` and global dict |
+| Neither | reparo imports global dict only; cspell also uses built-in dictionaries |
 
 ## Commands
 

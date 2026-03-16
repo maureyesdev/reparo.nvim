@@ -48,28 +48,37 @@ function M.abort(bufnr)
   end
 end
 
---- Build a temporary cspell config that bridges .vscode/settings.json words
---- into the cspell CLI (which does not read that file natively).
---- Handles both scenarios:
----   • only .vscode/settings.json exists (no cspell.json)
----   • both cspell.json AND .vscode/settings.json exist in the same project
---- Returns the temp file path to pass as --config, or nil if not needed.
+--- Build a temporary cspell config that ensures the global dictionary and any
+--- .vscode/settings.json words are always visible to the cspell CLI.
+---
+--- ~/.config/cspell/cspell.json (reparo's default global_config) is NOT a path
+--- cspell auto-discovers — it only natively finds ~/.cspell.json. We therefore
+--- always pass --config <temp> so the global dict is included in every run.
+---
+--- Import chain inside the temp file:
+---   temp → cspell.json (project, if found) → global dict (if it exists)
+--- .vscode/settings.json words are injected directly into the temp config's
+--- `words` / `ignoreWords` keys (cspell CLI does not read that file natively).
+---
+--- Returns the temp file path, or nil when nothing needs to be bridged
+--- (no global config exists and no vscode words found).
 --- @param global_config string  path from cfg.global_config (may contain ~)
 --- @return string|nil
-local function vscode_words_config(global_config)
+local function build_runtime_config(global_config)
   local dict = require("reparo.dictionary")
+
+  -- Collect .vscode/settings.json words (may be empty)
+  local words, ignore_words = {}, {}
   local vscode_path = dict.find_vscode_settings()
-  if not vscode_path then return nil end
+  if vscode_path then
+    local settings = dict.read_json(vscode_path)
+    if settings then
+      words        = settings["cSpell.words"]       or {}
+      ignore_words = settings["cSpell.ignoreWords"] or {}
+    end
+  end
 
-  local settings = dict.read_json(vscode_path)
-  if not settings then return nil end
-
-  local words        = settings["cSpell.words"]       or {}
-  local ignore_words = settings["cSpell.ignoreWords"] or {}
-  if #words == 0 and #ignore_words == 0 then return nil end
-
-  -- Build import chain so nothing is lost:
-  --   temp → cspell.json (if any, auto-discovered normally) → global dict
+  -- Build import chain: project cspell.json → global dict
   local imports = {}
   local project_path = dict.find_project_path()
   if project_path and not project_path:match("settings%.json$") then
@@ -80,10 +89,17 @@ local function vscode_words_config(global_config)
     table.insert(imports, abs_global)
   end
 
+  -- Nothing to bridge — let cspell run with its own discovery
+  if #words == 0 and #ignore_words == 0 and #imports == 0 then
+    return nil
+  end
+
+  local obj = {}
+  if #words        > 0 then obj.words        = words        end
+  if #ignore_words > 0 then obj.ignoreWords  = ignore_words end
+  if #imports      > 0 then obj.import       = imports      end
+
   local tmp = vim.fn.tempname() .. ".json"
-  local obj = { words = words }
-  if #ignore_words > 0 then obj.ignoreWords = ignore_words end
-  if #imports     > 0 then obj.import       = imports      end
   dict.write_json(tmp, obj)
   return tmp
 end
@@ -128,8 +144,8 @@ function M.run(bufnr)
   end
   local stdin_path = "stdin://" .. filename
 
-  -- Bridge .vscode/settings.json words into cspell via a temp config
-  local temp_config = vscode_words_config(cfg.global_config)
+  -- Build a runtime config that chains: vscode words → project → global dict
+  local temp_config = build_runtime_config(cfg.global_config)
 
   local cmd = {
     cfg.cspell_path,
