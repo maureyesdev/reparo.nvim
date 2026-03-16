@@ -48,6 +48,60 @@ function M.abort(bufnr)
   end
 end
 
+--- Walk up from dir to (but not including) home, looking for .vscode/settings.json.
+--- @return string|nil
+local function find_vscode_settings()
+  local home = vim.fn.expand("~")
+  local dir  = vim.fn.getcwd()
+  while dir ~= home and dir ~= "/" do
+    local p = dir .. "/.vscode/settings.json"
+    if vim.fn.filereadable(p) == 1 then
+      return p
+    end
+    dir = vim.fn.fnamemodify(dir, ":h")
+  end
+end
+
+--- Build a temporary cspell config that bridges .vscode/settings.json words
+--- into the cspell CLI (which does not read that file natively).
+--- Handles both scenarios:
+---   • only .vscode/settings.json exists (no cspell.json)
+---   • both cspell.json AND .vscode/settings.json exist in the same project
+--- Returns the temp file path to pass as --config, or nil if not needed.
+--- @param global_config string  path from cfg.global_config (may contain ~)
+--- @return string|nil
+local function vscode_words_config(global_config)
+  local vscode_path = find_vscode_settings()
+  if not vscode_path then return nil end
+
+  local dict     = require("reparo.dictionary")
+  local settings = dict.read_json(vscode_path)
+  if not settings then return nil end
+
+  local words        = settings["cSpell.words"]       or {}
+  local ignore_words = settings["cSpell.ignoreWords"] or {}
+  if #words == 0 and #ignore_words == 0 then return nil end
+
+  -- Build import chain so nothing is lost:
+  --   temp → cspell.json (if any, auto-discovered normally) → global dict
+  local imports = {}
+  local project_path = dict.find_project_path()
+  if project_path and not project_path:match("settings%.json$") then
+    table.insert(imports, project_path)
+  end
+  local abs_global = vim.fn.expand(global_config)
+  if vim.fn.filereadable(abs_global) == 1 then
+    table.insert(imports, abs_global)
+  end
+
+  local tmp = vim.fn.tempname() .. ".json"
+  local obj = { words = words }
+  if #ignore_words > 0 then obj.ignoreWords = ignore_words end
+  if #imports     > 0 then obj.import       = imports      end
+  dict.write_json(tmp, obj)
+  return tmp
+end
+
 --- Run cspell on the given buffer asynchronously.
 --- Applies filter masking before sending to cspell.
 --- @param bufnr integer
@@ -57,6 +111,11 @@ function M.run(bufnr)
   end
 
   local cfg = require("reparo.config").get()
+
+  -- Skip special buffers (terminal, quickfix, prompt, etc.)
+  if vim.bo[bufnr].buftype ~= "" then
+    return
+  end
 
   -- Skip ignored filetypes
   local ft = vim.bo[bufnr].filetype
@@ -83,15 +142,20 @@ function M.run(bufnr)
   end
   local stdin_path = "stdin://" .. filename
 
+  -- Bridge .vscode/settings.json words into cspell via a temp config
+  local temp_config = vscode_words_config(cfg.global_config)
+
   local cmd = {
     cfg.cspell_path,
     "lint",
     "--no-progress",
     "--no-summary",
     "--locale", cfg.language,
-    "--min-word-length", tostring(cfg.min_word_length),
-    stdin_path,
   }
+  if temp_config then
+    vim.list_extend(cmd, { "--config", temp_config })
+  end
+  vim.list_extend(cmd, { stdin_path })
 
   local stdout_chunks = {}
 
@@ -106,6 +170,10 @@ function M.run(bufnr)
       end
     end,
     on_exit = function(jid, _, _)
+      -- Clean up temp config regardless of outcome
+      if temp_config then
+        pcall(vim.fn.delete, temp_config)
+      end
       if _jobs[bufnr] ~= jid then
         return  -- superseded by a newer job
       end
@@ -122,6 +190,7 @@ function M.run(bufnr)
   })
 
   if job_id <= 0 then
+    if temp_config then pcall(vim.fn.delete, temp_config) end
     return  -- cspell not found or failed to start
   end
 
