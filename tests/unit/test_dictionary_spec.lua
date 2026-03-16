@@ -120,6 +120,12 @@ describe("reparo.dictionary", function()
       assert.is_true(type(path) == "string" and #path > 0)
     end)
 
+    it("falls back to ~/.config/cspell/cspell.json when nothing else exists", function()
+      local path = dictionary.find_global_path("/nonexistent/exclude.json")
+      -- fallback is always ~/.config/cspell/cspell.json
+      assert.equals(vim.fn.expand("~/.config/cspell/cspell.json"), path)
+    end)
+
     it("never returns the excluded path", function()
       local exclude = vim.fn.expand("~") .. "/.config/nvim/cspell.json"
       local path = dictionary.find_global_path(exclude)
@@ -198,6 +204,73 @@ describe("reparo.dictionary", function()
         if w == "dup" then count = count + 1 end
       end
       assert.equals(1, count)
+    end)
+  end)
+
+  describe("ensure_imported()", function()
+    local project_file
+    local global_file
+
+    before_each(function()
+      project_file = tmp_dir .. "/project_cspell.json"
+      global_file  = vim.fn.expand(tmp_dir .. "/global_cspell.json")
+    end)
+
+    it("is a no-op when project_path is nil", function()
+      -- should not error
+      dictionary.ensure_imported(nil, global_file)
+    end)
+
+    it("is a no-op when project_path equals global_path", function()
+      vim.fn.writefile({ '{"words":[]}' }, project_file)
+      dictionary.ensure_imported(project_file, project_file)
+      local obj = dictionary.read_json(project_file)
+      assert.is_nil(obj.import)
+    end)
+
+    it("adds import key when project config has none", function()
+      vim.fn.writefile({ '{"words":[]}' }, project_file)
+      dictionary.ensure_imported(project_file, global_file)
+      local obj = dictionary.read_json(project_file)
+      assert.is_not_nil(obj.import)
+      assert.equals(1, #obj.import)
+      assert.equals(global_file, obj.import[1])
+    end)
+
+    it("appends to existing import array without duplicating", function()
+      local other = tmp_dir .. "/other.json"
+      vim.fn.writefile(
+        { ('{"import":["%s"]}'):format(other) },
+        project_file
+      )
+      dictionary.ensure_imported(project_file, global_file)
+      local obj = dictionary.read_json(project_file)
+      assert.equals(2, #obj.import)
+      assert.equals(other, obj.import[1])
+      assert.equals(global_file, obj.import[2])
+    end)
+
+    it("is a no-op when global is already imported", function()
+      vim.fn.writefile(
+        { ('{"import":["%s"]}'):format(global_file) },
+        project_file
+      )
+      dictionary.ensure_imported(project_file, global_file)
+      local obj = dictionary.read_json(project_file)
+      -- still only one entry
+      assert.equals(1, #obj.import)
+    end)
+
+    it("uses absolute path (not tilde) in import", function()
+      local tilde_global = "~/.config/cspell/cspell.json"
+      local abs_global   = vim.fn.expand(tilde_global)
+      vim.fn.writefile({ '{"words":[]}' }, project_file)
+      dictionary.ensure_imported(project_file, tilde_global)
+      local obj = dictionary.read_json(project_file)
+      assert.is_not_nil(obj.import)
+      assert.equals(abs_global, obj.import[1])
+      -- must NOT contain tilde
+      assert.is_nil(obj.import[1]:match("^~"))
     end)
   end)
 end)

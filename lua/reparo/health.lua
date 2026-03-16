@@ -6,12 +6,12 @@ function M.check()
 
   h.start("reparo.nvim")
 
-  -- Neovim version
+  -- Neovim version (>= 0.10 required)
   local ver = vim.version()
-  if ver.major > 0 or ver.minor >= 9 then
-    h.ok(("Neovim %d.%d.%d (≥ 0.9 required)"):format(ver.major, ver.minor, ver.patch))
+  if ver.major > 0 or ver.minor >= 10 then
+    h.ok(("Neovim %d.%d.%d (>= 0.10 required)"):format(ver.major, ver.minor, ver.patch))
   else
-    h.error(("Neovim %d.%d.%d detected — reparo requires ≥ 0.9"):format(ver.major, ver.minor, ver.patch))
+    h.error(("Neovim %d.%d.%d detected — reparo requires >= 0.10"):format(ver.major, ver.minor, ver.patch))
   end
 
   -- cspell binary
@@ -19,7 +19,6 @@ function M.check()
   local cspell_path = cfg.cspell_path
 
   if vim.fn.executable(cspell_path) == 1 then
-    -- Get version
     local result = vim.fn.system({ cspell_path, "--version" })
     local version = result:match("([%d%.]+)")
     if version then
@@ -34,36 +33,49 @@ function M.check()
     )
   end
 
-  -- Config path
-  if cfg.config_path then
-    if vim.fn.filereadable(cfg.config_path) == 1 then
-      h.ok(("Config: %s"):format(cfg.config_path))
-    else
-      h.warn(("Config path set but not readable: %s"):format(cfg.config_path))
-    end
+  -- Node.js (required to run cspell and install dict packages)
+  if vim.fn.executable("node") == 1 then
+    local node_ver = vim.fn.system({ "node", "--version" }):gsub("%s+$", "")
+    h.ok(("node found: %s"):format(node_ver))
   else
-    -- Check for auto-detected config
-    local auto_configs = {
-      "cspell.json", ".cspell.json", "cspell.config.json", ".cspell.config.json"
-    }
-    local found = false
-    for _, name in ipairs(auto_configs) do
-      local p = vim.fn.getcwd() .. "/" .. name
-      if vim.fn.filereadable(p) == 1 then
-        h.ok(("Auto-detected config: %s"):format(p))
-        found = true
-        break
-      end
-    end
-    if not found then
-      h.info("No cspell.json found in cwd — cspell will use built-in dictionaries")
-    end
+    h.warn("node not found — required for cspell and dictionary package installation")
   end
 
-  -- Locale
-  h.info(("Locale: %s"):format(cfg.locale))
+  -- npm (required for :ReparoDictAdd)
+  if vim.fn.executable("npm") == 1 then
+    local npm_ver = vim.fn.system({ "npm", "--version" }):gsub("%s+$", "")
+    h.ok(("npm found: %s (needed for :ReparoDictAdd)"):format(npm_ver))
+  else
+    h.warn("npm not found — :ReparoDictAdd will not work without npm")
+  end
 
-  -- jq (optional, for pretty JSON)
+  -- Global config path
+  local global_cfg = vim.fn.expand(cfg.global_config)
+  if vim.fn.filereadable(global_cfg) == 1 then
+    h.ok(("Global config: %s"):format(global_cfg))
+  else
+    h.info(("Global config not yet created: %s"):format(global_cfg))
+  end
+
+  -- Project-level config (auto-discovered)
+  local auto_configs = { "cspell.json", ".cspell.json", "cspell.config.json" }
+  local found_project = false
+  for _, name in ipairs(auto_configs) do
+    local p = vim.fn.getcwd() .. "/" .. name
+    if vim.fn.filereadable(p) == 1 then
+      h.ok(("Project config: %s"):format(p))
+      found_project = true
+      break
+    end
+  end
+  if not found_project then
+    h.info("No project cspell.json in cwd — cspell uses built-in dictionaries")
+  end
+
+  -- Language / locale
+  h.info(("Language: %s"):format(cfg.language))
+
+  -- jq (optional, for pretty-printing JSON)
   if vim.fn.executable("jq") == 1 then
     h.ok("jq found — dictionary JSON will be pretty-printed")
   else

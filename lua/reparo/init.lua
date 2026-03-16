@@ -1,4 +1,4 @@
--- Public API: setup(), enable(), disable(), toggle(), suggest(), add_word(), check_buffer()
+-- Public API: setup(), enable(), disable(), toggle(), fix(), add_word(), statusline()
 local M = {}
 
 local _enabled = false
@@ -7,7 +7,7 @@ local _augroup = nil
 --- Wire autocmds for spell checking.
 local function create_autocmds()
   local debounce = require("reparo.debounce")
-  local checker  = require("reparo.checker")
+  local engine   = require("reparo.engine")
   local cfg      = require("reparo.config").get()
 
   _augroup = vim.api.nvim_create_augroup("reparo", { clear = true })
@@ -21,19 +21,18 @@ local function create_autocmds()
         debounce.debounce(
           "check_" .. bufnr,
           cfg.debounce_ms,
-          function() checker.run(bufnr) end
+          function() engine.run(bufnr) end
         )
       end,
     }
   )
 
-  -- Clear diagnostics when a buffer is deleted
   vim.api.nvim_create_autocmd("BufDelete", {
     group    = _augroup,
     callback = function(args)
       local bufnr = args.buf
       require("reparo.debounce").cancel("check_" .. bufnr)
-      require("reparo.checker").abort(bufnr)
+      require("reparo.engine").abort(bufnr)
       require("reparo.diagnostics").clear(bufnr)
     end,
   })
@@ -46,7 +45,6 @@ local function destroy_autocmds()
     _augroup = nil
   end
   require("reparo.debounce").cancel_all()
-  -- Clear diagnostics on all valid buffers
   local diags = require("reparo.diagnostics")
   for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
     if vim.api.nvim_buf_is_valid(bufnr) then
@@ -58,19 +56,16 @@ end
 --- Set up keymaps if default_keymaps = true.
 local function setup_keymaps()
   local cfg = require("reparo.config").get()
-  if not cfg.default_keymaps then
-    return
-  end
-  local km = cfg.keymaps
+  if not cfg.default_keymaps then return end
+  local km   = cfg.keymaps
   local opts = { noremap = true, silent = true }
 
-  vim.keymap.set("n", km.suggest, function()
-    M.suggest()
-  end, vim.tbl_extend("force", opts, { desc = "reparo: suggest correction" }))
+  vim.keymap.set("n", km.fix, function()
+    M.fix()
+  end, vim.tbl_extend("force", opts, { desc = "reparo: fix / suggestion picker" }))
 
   vim.keymap.set("n", km.add_word, function()
-    local word = vim.fn.expand("<cword>")
-    M.add_word(word)
+    M.add_word()
   end, vim.tbl_extend("force", opts, { desc = "reparo: add word to dictionary" }))
 
   vim.keymap.set("n", km.toggle, function()
@@ -96,9 +91,7 @@ function M.enable()
   if _enabled then return end
   _enabled = true
   create_autocmds()
-  -- Run immediately on current buffer
-  local bufnr = vim.api.nvim_get_current_buf()
-  require("reparo.checker").run(bufnr)
+  require("reparo.engine").run(vim.api.nvim_get_current_buf())
 end
 
 --- Disable spell checking.
@@ -119,12 +112,12 @@ function M.toggle()
   end
 end
 
---- Open suggestion picker at cursor.
-function M.suggest()
-  require("reparo.suggest").suggest_at_cursor(vim.api.nvim_get_current_buf())
+--- Open the fix/suggestion picker at cursor.
+function M.fix()
+  require("reparo.actions").fix_at_cursor(vim.api.nvim_get_current_buf())
 end
 
---- Add a word to the nearest cspell dictionary.
+--- Add a word to the nearest cspell dictionary (prompts for scope if both exist).
 --- @param word string|nil  defaults to <cword>
 function M.add_word(word)
   word = word or vim.fn.expand("<cword>")
@@ -135,11 +128,25 @@ function M.add_word(word)
   require("reparo.dictionary").add_word(word)
 end
 
---- Force immediate spell check on bufnr (no debounce).
+--- Ignore the word at cursor by appending a cspell:ignore comment inline.
+function M.ignore()
+  local bufnr = vim.api.nvim_get_current_buf()
+  local word   = vim.fn.expand("<cword>")
+  require("reparo.actions").ignore_inline(bufnr, word)
+end
+
+--- Force immediate spell check on the given buffer (no debounce).
 --- @param bufnr integer|nil
 function M.check_buffer(bufnr)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
-  require("reparo.checker").run(bufnr)
+  require("reparo.engine").run(bufnr)
+end
+
+--- Return a statusline string for the current buffer.
+--- @param bufnr integer|nil
+--- @return string
+function M.statusline(bufnr)
+  return require("reparo.statusline").get(bufnr)
 end
 
 --- Return whether reparo is currently enabled.

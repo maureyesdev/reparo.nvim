@@ -65,12 +65,6 @@ end
 --- Returns nil if none found.
 --- @return string|nil
 function M.find_project_path()
-  -- Explicit config_path from reparo setup always wins
-  local cfg_ok, cfg = pcall(require, "reparo.config")
-  if cfg_ok and cfg.get().config_path then
-    return cfg.get().config_path
-  end
-
   local home = vim.fn.expand("~")
   local dir = vim.fn.getcwd()
   while true do
@@ -93,22 +87,55 @@ function M.find_project_path()
   return nil
 end
 
---- Find the global cspell config (well-known locations, or fallback path).
---- @param exclude string|nil  skip this path (avoids returning the same file as project)
+--- Find the global cspell dictionary file.
+--- Priority:
+---   1. cfg.global_config (user-specified, default ~/.config/cspell/cspell.json)
+---   2. ~/.cspell.json               — cspell's standard auto-loaded user config
+---   3. ~/.config/nvim/cspell.json   — nvim-specific fallback
+---   Fallback (none readable): cfg.global_config expanded (created on write)
+--- @param exclude string|nil  skip this path (avoids returning the project path)
 --- @return string
 function M.find_global_path(exclude)
   local home = vim.fn.expand("~")
+  local cfg_ok, cfg = pcall(require, "reparo.config")
+  local primary = home .. "/.config/cspell/cspell.json"
+  if cfg_ok then
+    primary = vim.fn.expand(cfg.get().global_config)
+  end
   local candidates = {
-    home .. "/.config/nvim/cspell.json",
-    home .. "/.config/cspell/cspell.json",
+    primary,
     home .. "/.cspell.json",
+    home .. "/.config/nvim/cspell.json",
   }
   for _, p in ipairs(candidates) do
     if vim.fn.filereadable(p) == 1 and p ~= exclude then
       return p
     end
   end
-  return home .. "/.config/cspell/cspell.json"
+  return primary
+end
+
+--- Ensure that project_path imports global_path.
+--- Writes an absolute path into the `import` array of the project config.
+--- No-op when project_path is nil or equals global_path.
+--- @param project_path string|nil
+--- @param global_path  string
+function M.ensure_imported(project_path, global_path)
+  if not project_path or project_path == global_path then
+    return
+  end
+  local abs_global = vim.fn.expand(global_path)
+  local obj = M.read_json(project_path) or {}
+  if type(obj.import) ~= "table" then
+    obj.import = {}
+  end
+  for _, entry in ipairs(obj.import) do
+    if vim.fn.expand(entry) == abs_global then
+      return
+    end
+  end
+  table.insert(obj.import, abs_global)
+  M.write_json(project_path, obj)
 end
 
 --- Internal: add word to a specific JSON file (used for tests + add_word).
@@ -139,9 +166,12 @@ function M.add_word(word)
   local function write_and_recheck(path)
     M._add_word_to_file(path, word)
     vim.notify(('reparo: added "%s" to %s'):format(word, path), vim.log.levels.INFO)
-    local ok, checker = pcall(require, "reparo.checker")
+    if path == global then
+      M.ensure_imported(project, global)
+    end
+    local ok, engine = pcall(require, "reparo.engine")
     if ok then
-      checker.run(vim.api.nvim_get_current_buf())
+      engine.run(vim.api.nvim_get_current_buf())
     end
   end
 
